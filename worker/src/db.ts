@@ -7,6 +7,7 @@
 export interface Env {
   DB: D1Database;
   AUTH_TOKEN_SECRET: string; // set via `wrangler secret put`, never in code
+  FRONTEND_ORIGIN: string; // exact origin allowed by CORS, e.g. https://app.example.com
 }
 
 // ---- DB row types (snake_case mirrors the schema) ----
@@ -85,6 +86,23 @@ export interface CallJobRow {
   attempts: number;
   last_call_at: string | null;
   note: string;
+  // Snapshot frozen at creation; survives later student edits.
+  student_name: string;
+  class_name: string;
+  section: string;
+  parent_name: string;
+  parent_phone: string;
+}
+
+export interface AuditEventRow {
+  id: string;
+  entity_type: 'verification' | 'call_job' | 'attendance_session' | 'attendance_record';
+  entity_id: string;
+  action: string;
+  actor_id: string | null;
+  actor_role: string | null;
+  details: string;
+  created_at: string;
 }
 
 export interface CallNoteRow {
@@ -161,5 +179,76 @@ export class Database {
       ? 'SELECT * FROM call_jobs WHERE job_date = ? ORDER BY created_at DESC'
       : 'SELECT * FROM call_jobs ORDER BY created_at DESC';
     return (date ? this.query<CallJobRow>(sql, date) : this.query<CallJobRow>(sql)).then((r) => r.results);
+  }
+
+  getStaffByEmail(email: string): Promise<StaffRow | null> {
+    return this.first<StaffRow>('SELECT * FROM staff WHERE email = ?', email.trim().toLowerCase());
+  }
+
+  getStudent(id: string): Promise<StudentRow | null> {
+    return this.first<StudentRow>('SELECT * FROM students WHERE id = ?', id);
+  }
+
+  getClassSection(id: string): Promise<ClassSectionRow | null> {
+    return this.first<ClassSectionRow>('SELECT * FROM class_sections WHERE id = ?', id);
+  }
+
+  getClass(id: string): Promise<ClassRow | null> {
+    return this.first<ClassRow>('SELECT * FROM classes WHERE id = ?', id);
+  }
+
+  getVerification(studentId: string, date: string): Promise<VerificationRow | null> {
+    return this.first<VerificationRow>(
+      'SELECT * FROM verifications WHERE student_id = ? AND verification_date = ?',
+      studentId, date
+    );
+  }
+
+  getCallJob(id: string): Promise<CallJobRow | null> {
+    return this.first<CallJobRow>('SELECT * FROM call_jobs WHERE id = ?', id);
+  }
+
+  /**
+   * Idempotent verified-absent handling: creates the call job if none exists,
+   * restores a cancelled one (clearing attempts), keeps existing jobs untouched.
+   * Snapshots the student's current details at that moment.
+   */
+  async upsertCallJobForVerifiedAbsent(student: StudentRow, className: string, section: string, date: string): Promise<void> {
+    const existing = await this.first<{ status: CallJobRow['status'] }>(
+      'SELECT status FROM call_jobs WHERE student_id = ? AND job_date = ?',
+      student.id, date
+    );
+    if (existing?.status === 'cancelled') {
+      await this.run(
+        "UPDATE call_jobs SET status = 'pending', attempts = 0, note = note || ' [Restored: re-verified absent]' WHERE student_id = ? AND job_date = ?",
+        student.id, date
+      );
+      return;
+    }
+    if (existing) return; // already pending/calling/completed/no-answer — keep it
+    await this.run(
+      `INSERT INTO call_jobs (id, student_id, job_date, status, attempts, last_call_at, note,
+         student_name, class_name, section, parent_name, parent_phone)
+       VALUES (?, ?, ?, 'pending', 0, NULL, '', ?, ?, ?, ?, ?)`,
+      crypto.randomUUID(), student.id, date,
+      student.name, className, section,
+      student.parent_name ?? 'Not provided', student.parent_phone ?? 'Not provided'
+    );
+  }
+
+  /** Append-only audit write. Never updated or deleted. */
+  async audit(
+    entityType: AuditEventRow['entity_type'],
+    entityId: string,
+    action: string,
+    actor: { id: string; role: string } | null,
+    details: unknown
+  ): Promise<void> {
+    await this.run(
+      'INSERT INTO audit_events (id, entity_type, entity_id, action, actor_id, actor_role, details) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      crypto.randomUUID(), entityType, entityId, action,
+      actor?.id ?? null, actor?.role ?? null,
+      JSON.stringify(details ?? {})
+    );
   }
 }

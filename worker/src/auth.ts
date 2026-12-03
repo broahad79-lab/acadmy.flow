@@ -18,23 +18,75 @@ export function errorResponse(message: string, status: number): Response {
   return json({ error: message }, status);
 }
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*', // TODO: lock down to the deployed frontend origin
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+/**
+ * CORS locked to the configured frontend origin (env.FRONTEND_ORIGIN).
+ * Requests from any other origin get no CORS headers, so browsers block them.
+ */
+function corsHeaders(env: Env, request: Request): Record<string, string> {
+  const origin = request.headers.get('Origin');
+  const headers: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    Vary: 'Origin',
+  };
+  if (origin && origin === env.FRONTEND_ORIGIN) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+  return headers;
+}
 
-export function withCors(res: Response): Response {
-  for (const [k, v] of Object.entries(CORS_HEADERS)) res.headers.set(k, v);
+export function withCors(res: Response, env: Env, request: Request): Response {
+  for (const [k, v] of Object.entries(corsHeaders(env, request))) res.headers.set(k, v);
   return res;
 }
 
-export function preflight(): Response {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+export function preflight(env: Env, request: Request): Response {
+  return new Response(null, { status: 204, headers: corsHeaders(env, request) });
+}
+
+const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12h
+
+/**
+ * Issue a signed token for a user id: base64(payload).base64(hmac).
+ * Signed with AUTH_TOKEN_SECRET; expiry is enforced on verification.
+ */
+export async function issueToken(userId: string, secret: string): Promise<string> {
+  const payload = btoa(JSON.stringify({ userId, exp: Date.now() + TOKEN_TTL_MS }));
+  const sig = await hmac(payload, secret);
+  return `${payload}.${sig}`;
+}
+
+/** PBKDF2-SHA256 password hashing: returns "pbkdf2:<iterations>:<saltB64>:<hashB64>". */
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iterations = 100_000;
+  const hash = await pbkdf2(password, salt, iterations);
+  return `pbkdf2:${iterations}:${b64(salt)}:${b64(hash)}`;
+}
+
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const parts = stored.split(':');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const iterations = Number(parts[1]);
+  if (!Number.isFinite(iterations) || iterations < 1) return false;
+  const salt = fromB64(parts[2]);
+  const expected = fromB64(parts[3]);
+  const actual = await pbkdf2(password, salt, iterations, expected.length);
+  return timingSafeEqual(actual, expected);
+}
+
+async function pbkdf2(password: string, salt: Uint8Array, iterations: number, length = 32): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt: salt as BufferSource, iterations, hash: 'SHA-256' },
+    key,
+    length * 8
+  );
+  return new Uint8Array(bits);
 }
 
 /**
- * Bearer-token guard. Verifies the token signature (HMAC-SHA256 of `userId:expiry`)
+ * Bearer-token guard. Verifies the token signature (HMAC-SHA256 of the payload)
  * using the AUTH_TOKEN_SECRET secret. Returns null when the token is missing/invalid.
  * Role checks are done by callers via `requireRole`.
  */
@@ -89,9 +141,17 @@ async function hmac(message: string, secret: string): Promise<string> {
   return btoa(String.fromCharCode(...new Uint8Array(sig)));
 }
 
-function timingSafeEqual(a: string, b: string): boolean {
+function b64(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes));
+}
+
+function fromB64(s: string): Uint8Array {
+  return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+}
+
+function timingSafeEqual(a: string | Uint8Array, b: string | Uint8Array): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  for (let i = 0; i < a.length; i++) diff |= (a[i] as number) ^ (b[i] as number);
   return diff === 0;
 }
