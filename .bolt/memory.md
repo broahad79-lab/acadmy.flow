@@ -2,31 +2,28 @@
 
 ## Product intent & audience
 
-- AcademyFlow: an academy/school attendance management app.
+- AcademyFlow: an academy/school attendance and call-management app.
 - Core feature verified: Quick Roll Number Entry on the attendance page (large roll-number input, Enter-to-mark-present, green confirmation with student name + Undo, red errors for unknown/duplicate rolls, live Present/Absent/Not-Marked counts, lock-out after submission).
-- Current task scope: migration and verification only — no code changes, no redesign, no new features.
+- Parent Calls page: operators manage phone-call jobs to parents; recently upgraded to class-wise management — All Classes filter or individual class selection, status counts scoped to selection (Pending/In Progress/Completed/No Answer), jobs grouped by class then section, class overview grid (total/pending/completed students, "Done" badge, click to select), finish-then-move flow (completion banner + "Move to next class" button), with search/status filters applied within selection. All data live from student/call-job records; statuses, notes, attempts, last-call time, and call actions unchanged.
 
 ## Brand personality & voice
 
-- Not explicitly stated; inferred product tone is functional/administrative (attendance workflow tool).
+- Not explicitly stated; inferred tone is functional/administrative (staff-facing workflow tool).
 
 ## Visual design & UX direction
 
 - Stack: React + Vite.
-- Attendance page includes a dedicated Quick Entry tab with large input and immediate visual feedback (green confirmation, red errors, live counts, post-submission lock-out).
-- No design changes are in scope for this project phase.
+- Quick Entry tab: large input, immediate feedback (green confirmation, red errors, live counts, post-submission lock-out).
+- Parent Calls: dropdown class selector, status count cards, per-section cards with class headings, overview grid, completion banner/CTA, persistent search + status filters.
 
 ## Decisions, constraints & rationale
 
-- Repository source: https://github.com/rearahad238-stack/acadmy.flow.git (main branch).
-- Git commands blocked in workspace; migration performed via downloaded repository archive instead of `git clone`, then copied into project directory preserving exact folder structure and lockfile.
-- Dependencies installed from existing lockfile (no starter template).
-- No code modifications during cloning or verification.
-- Build result: TypeScript check passes; production build passes (~1584 modules).
-- Environment variables: none required. App runs entirely on demo/sample data, including a demo login. Supabase client library is listed as a dependency but not wired into code yet; no env vars are read.
+- Repository: https://github.com/rearahad238-stack/acadmy.flow.git (main). Git blocked in workspace; migration done via downloaded archive, copied with exact structure/lockfile; deps installed from lockfile.
+- Build verified after Parent Calls rewrite: TypeScript check and production build pass. No other pages touched; no hardcoding of figures.
+- App runs entirely on demo/sample data with demo login; Supabase dependency present but not wired, no env vars read.
 
 ## Open questions & assumptions
 
-- Assumption: preview will load normally because build passes and platform reports no errors (dev server couldn't be launched directly from sandbox terminal).
-- Natural next step if real persistence is desired: connect Supabase (currently unused) and add required environment variables/configuration.
-- No backend/auth integration beyond demo login is currently active.
+- Assumption: preview loads normally (build passes); operator should visually confirm the new class-wise Parent Calls flow.
+- Natural next step for persistence: connect Supabase and add env vars/config.
+- No backend/auth beyond demo login is active.
