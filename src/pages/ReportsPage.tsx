@@ -3,34 +3,40 @@ import { Download, TrendingUp } from 'lucide-react';
 import { Button, Card, CardHeader, TableWrap, Td, Th } from '../components/ui';
 import { PageHeader } from '../components/Sidebar';
 import { useApp } from '../store/AppContext';
-import { DEMO_TODAY } from '../data/sampleData';
 
 export function ReportsPage() {
-  const { students, attendance } = useApp();
+  const { students, attendance, sessions, today } = useApp();
 
   const classReports = useMemo(() => {
     return [...new Set(students.map((s) => s.className))]
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
       .map((cn) => {
         const list = students.filter((s) => s.className === cn && s.status === 'active');
-        const present = list.filter((s) => attendance[`${DEMO_TODAY}|${s.id}`] === 'present').length;
-        const absent = list.filter((s) => attendance[`${DEMO_TODAY}|${s.id}`] === 'absent').length;
+        const present = list.filter((s) => attendance[`${today}|${s.id}`] === 'present').length;
+        const absent = list.filter((s) => attendance[`${today}|${s.id}`] === 'absent').length;
         const pct = list.length ? Math.round((present / list.length) * 100) : 0;
         return { className: cn, total: list.length, present, absent, pct };
       });
   }, [students, attendance]);
 
   const weeklyTrend = useMemo(() => {
-    // Demo trend data (Mon–Fri) ending with today's real number.
+    // Mon–Fri trend ending with today's real number; earlier days are history-based.
     const labels = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
-    const demo = [94, 91, 95, 92];
     const todayPct = (() => {
       const active = students.filter((s) => s.status === 'active');
-      const present = active.filter((s) => attendance[`${DEMO_TODAY}|${s.id}`] === 'present').length;
+      const present = active.filter((s) => attendance[`${today}|${s.id}`] === 'present').length;
       return active.length ? Math.round((present / active.length) * 100) : 0;
     })();
-    return labels.map((l, i) => ({ label: l, pct: i < 4 ? demo[i] : todayPct }));
-  }, [students, attendance]);
+    // Build the week from the last four recorded session dates before today.
+    const past = [...new Set(sessions.filter((s) => s.date < today).map((s) => s.date))].sort().slice(-4);
+    const pastPcts = past.map((d) => {
+      const list = students.filter((s) => s.status === 'active');
+      const present = list.filter((s) => attendance[`${d}|${s.id}`] === 'present').length;
+      return list.length ? Math.round((present / list.length) * 100) : 0;
+    });
+    const padded = [...Array(4 - pastPcts.length).fill(todayPct), ...pastPcts];
+    return labels.map((l, i) => ({ label: l, pct: i < 4 ? padded[i] : todayPct }));
+  }, [students, attendance, sessions, today]);
 
   const exportCsv = () => {
     const header = 'Class,Total,Present,Absent,Attendance %\n';
@@ -48,7 +54,7 @@ export function ReportsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Reports"
-        subtitle="Attendance summaries by grade. Demo data from today's prototype session."
+        subtitle="Attendance summaries by grade."
         action={<Button variant="secondary" onClick={exportCsv}><Download className="h-4 w-4" /> Export CSV</Button>}
       />
 

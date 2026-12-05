@@ -2,7 +2,6 @@ import { useMemo } from 'react';
 import { Users, UserCheck, UserX, Percent, TrendingUp, TrendingDown, Info } from 'lucide-react';
 import { Card, CardHeader, StatusBadge, TableWrap, Th, Td } from '../components/ui';
 import { useApp } from '../store/AppContext';
-import { DEMO_TODAY } from '../data/sampleData';
 import { PageHeader } from '../components/Sidebar';
 
 function StatCard({ label, value, sub, icon: Icon, tone, trend }: {
@@ -42,11 +41,11 @@ function StatCard({ label, value, sub, icon: Icon, tone, trend }: {
 }
 
 export function DashboardPage() {
-  const { students, attendance, callJobs } = useApp();
+  const { students, attendance, callJobs, today } = useApp();
 
   const stats = useMemo(() => {
     const active = students.filter((s) => s.status === 'active');
-    const todayMarks = active.map((s) => attendance[`${DEMO_TODAY}|${s.id}`]);
+    const todayMarks = active.map((s) => attendance[`${today}|${s.id}`]);
     const present = todayMarks.filter((m) => m === 'present').length;
     const absent = todayMarks.filter((m) => m === 'absent').length;
     const pct = active.length ? Math.round(((present) / active.length) * 100) : 0;
@@ -55,14 +54,14 @@ export function DashboardPage() {
 
   const recentActivity = useMemo(() => {
     const rows = students
-      .filter((s) => attendance[`${DEMO_TODAY}|${s.id}`] === 'absent')
+      .filter((s) => attendance[`${today}|${s.id}`] === 'absent')
       .slice(0, 8)
       .map((s) => ({
         id: s.id,
         name: s.name,
         className: s.className,
         section: s.section,
-        mark: attendance[`${DEMO_TODAY}|${s.id}`] as 'absent',
+        mark: attendance[`${today}|${s.id}`] as 'absent',
         time: 'Recorded today',
       }));
     return rows;
@@ -76,7 +75,7 @@ export function DashboardPage() {
       const gk = s.className;
       const g = groups.get(gk) ?? { total: 0, present: 0 };
       g.total++;
-      if (attendance[`${DEMO_TODAY}|${s.id}`] === 'present') g.present++;
+      if (attendance[`${today}|${s.id}`] === 'present') g.present++;
       groups.set(gk, g);
     }
     return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }));
@@ -89,11 +88,10 @@ export function DashboardPage() {
         subtitle="Attendance overview for today across all grades and sections."
       />
 
-      <div className="flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
+      <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
         <Info className="mt-0.5 h-4 w-4 shrink-0" />
         <p>
-          You are viewing a prototype with realistic <span className="font-semibold">demo data</span>.
-          Nothing is stored, and no real parent calls are made.
+          Live data from the academy database. Attendance marks and call updates are saved in real time.
         </p>
       </div>
 

@@ -3,7 +3,6 @@ import { CheckCheck, Save, History, ClipboardCheck, AlertTriangle, CheckCircle2,
 import { AttendanceToggle, Button, Card, CardHeader, EmptyState, Select, StatusBadge, TableWrap, Td, Th } from '../components/ui';
 import { PageHeader } from '../components/Sidebar';
 import { useApp } from '../store/AppContext';
-import { DEMO_TODAY } from '../data/sampleData';
 import type { AttendanceMark, Student } from '../types';
 
 type Tab = 'mark' | 'quick' | 'history';
@@ -50,9 +49,9 @@ function SubmitConfirm({ date, className, section, counts, onCancel, onConfirm }
 }
 
 export function AttendancePage() {
-  const { students, attendance, sessions, settings, setMark, markAllForGroup, isSessionSubmitted, submitSession } = useApp();
+  const { students, attendance, sessions, settings, today, setMark, markAllForGroup, isSessionSubmitted, submitSession } = useApp();
   const [tab, setTab] = useState<Tab>('mark');
-  const [date, setDate] = useState(DEMO_TODAY);
+  const [date, setDate] = useState(today);
   const [className, setClassName] = useState('Grade 6');
   const [section, setSection] = useState('A');
   const [confirming, setConfirming] = useState(false);
@@ -433,7 +432,7 @@ export function AttendancePage() {
             {filteredSessions.length === 0 ? (
               <EmptyState
                 title="No submitted sessions yet"
-                description={`Sessions appear here after submission. Demo tip: submit a session from the Mark Attendance tab for ${DEMO_TODAY}.`}
+                description={`Sessions appear here after submission. Submit a session from the Mark Attendance tab for ${today}.`}
               />
             ) : (
               <TableWrap>

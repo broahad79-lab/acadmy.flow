@@ -2,18 +2,16 @@ import { useMemo, useState } from 'react';
 import { School, Users, DoorOpen } from 'lucide-react';
 import { Card, CardHeader } from '../components/ui';
 import { PageHeader } from '../components/Sidebar';
-import { CLASSES } from '../data/sampleData';
 import { useApp } from '../store/AppContext';
-import { DEMO_TODAY } from '../data/sampleData';
 
 export function ClassesPage() {
-  const { students, attendance } = useApp();
+  const { students, attendance, classes, today } = useApp();
 
   const rows = useMemo(() =>
-    CLASSES.flatMap((c) =>
+    classes.flatMap((c) =>
       c.sections.map((sec) => {
         const sectionStudents = students.filter((s) => s.className === c.name && s.section === sec && s.status === 'active');
-        const present = sectionStudents.filter((s) => attendance[`${DEMO_TODAY}|${s.id}`] === 'present').length;
+        const present = sectionStudents.filter((s) => attendance[`${today}|${s.id}`] === 'present').length;
         return {
           id: `${c.id}-${sec}`,
           name: c.name,
@@ -24,7 +22,7 @@ export function ClassesPage() {
           present,
         };
       })
-    ), [students, attendance]);
+    ), [students, attendance, classes, today]);
 
   const totalStudents = rows.reduce((a, r) => a + r.count, 0);
 
@@ -37,7 +35,7 @@ export function ClassesPage() {
           <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-blue-50 text-blue-600"><School className="h-5 w-5" /></div>
           <div>
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Grades</p>
-            <p className="text-2xl font-bold text-slate-900">{CLASSES.length}</p>
+            <p className="text-2xl font-bold text-slate-900">{classes.length}</p>
           </div>
         </Card>
         <Card className="flex items-center gap-4 p-5">
@@ -57,7 +55,7 @@ export function ClassesPage() {
       </div>
 
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
-        {CLASSES.map((c) => (
+        {classes.map((c) => (
           <Card key={c.id}>
             <CardHeader title={c.name} subtitle={`Homeroom: ${c.classTeacher}`} />
             <div className="space-y-3 px-5 py-4">

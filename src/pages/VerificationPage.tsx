@@ -3,12 +3,11 @@ import { ShieldCheck, UserCheck, UserX, Info, Clock, History } from 'lucide-reac
 import { Button, Card, EmptyState, Select, StatusBadge, TableWrap, Td, Th, VerificationBadge } from '../components/ui';
 import { PageHeader } from '../components/Sidebar';
 import { useApp } from '../store/AppContext';
-import { DEMO_TODAY } from '../data/sampleData';
 import { deadlineHasPassed } from '../utils/attendance';
 import type { VerificationStatus } from '../types';
 
 export function VerificationPage() {
-  const { students, attendance, verifications, setVerification, settings } = useApp();
+  const { students, attendance, verifications, setVerification, settings, today } = useApp();
   const [className, setClassName] = useState('all');
 
   // Candidates: students marked 'absent' (Absent Candidates) by attendance staff.
@@ -16,12 +15,12 @@ export function VerificationPage() {
   const allCandidates = useMemo(
     () =>
       students
-        .filter((s) => attendance[`${DEMO_TODAY}|${s.id}`] === 'absent' && s.status === 'active')
+        .filter((s) => attendance[`${today}|${s.id}`] === 'absent' && s.status === 'active')
         .sort((a, b) => a.rollNumber.localeCompare(b.rollNumber)),
     [students, attendance]
   );
 
-  const deadlinePassed = deadlineHasPassed(DEMO_TODAY, settings);
+  const deadlinePassed = deadlineHasPassed(today, settings);
 
   const candidates = useMemo(
     () => allCandidates.filter((s) => className === 'all' || s.className === className),
@@ -34,13 +33,13 @@ export function VerificationPage() {
   );
 
   const stats = useMemo(() => {
-    const pending = candidates.filter((c) => (verifications[`${DEMO_TODAY}|${c.id}`] ?? 'pending') === 'pending').length;
-    const confirmedAbsent = candidates.filter((c) => verifications[`${DEMO_TODAY}|${c.id}`] === 'verified-absent').length;
-    const actuallyPresent = candidates.filter((c) => verifications[`${DEMO_TODAY}|${c.id}`] === 'verified-present').length;
+    const pending = candidates.filter((c) => (verifications[`${today}|${c.id}`] ?? 'pending') === 'pending').length;
+    const confirmedAbsent = candidates.filter((c) => verifications[`${today}|${c.id}`] === 'verified-absent').length;
+    const actuallyPresent = candidates.filter((c) => verifications[`${today}|${c.id}`] === 'verified-present').length;
     return { pending, confirmedAbsent, actuallyPresent };
   }, [candidates, verifications]);
 
-  const setV = (id: string, v: VerificationStatus) => setVerification(DEMO_TODAY, id, v);
+  const setV = (id: string, v: VerificationStatus) => setVerification(today, id, v);
 
   return (
     <div className="space-y-6">
@@ -114,7 +113,7 @@ export function VerificationPage() {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {candidates.map((s) => {
-                const v = verifications[`${DEMO_TODAY}|${s.id}`] ?? 'pending';
+                const v = verifications[`${today}|${s.id}`] ?? 'pending';
                 return (
                   <tr key={s.id} className="hover:bg-slate-50">
                     <Td className="font-mono text-xs">{s.rollNumber}</Td>
