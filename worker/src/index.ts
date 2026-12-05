@@ -3,9 +3,9 @@
  * All D1 access goes through the typed `Database` wrapper with the `DB` binding.
  * No secrets in code: AUTH_TOKEN_SECRET and FRONTEND_ORIGIN are Worker configuration.
  */
-import { Database, type Env, type StudentRow } from './db';
+import { Database, type Env, type StaffRow, type StudentRow } from './db';
 import {
-  authenticate, errorResponse, issueToken, json, preflight, requireRole,
+  authenticate, errorResponse, hashPassword, issueToken, json, preflight, requireRole,
   verifyPassword, withCors, type AuthUser,
 } from './auth';
 
@@ -33,6 +33,10 @@ const TRACKER_ONLY: Role[] = ['Attendance Tracker', 'Administrator'];
 const OPERATOR_ONLY: Role[] = ['Call Centre Operator', 'Administrator'];
 const ADMIN_ONLY: Role[] = ['Administrator'];
 
+// Login throttle policy: lock the account for 15 minutes after 5 failed attempts.
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
+
 const routes: RouteDef[] = [
   { method: 'GET', pattern: /^\/api\/health$/, handler: async () => json({ ok: true }) },
 
@@ -58,6 +62,11 @@ const routes: RouteDef[] = [
   { method: 'GET', pattern: /^\/api\/call-jobs$/, handler: callJobs, roles: ALL_ROLES },
   { method: 'PATCH', pattern: /^\/api\/call-jobs\/(?<id>[\w-]+)$/, handler: updateCallJob, roles: OPERATOR_ONLY },
   { method: 'GET', pattern: /^\/api\/call-jobs\/(?<id>[\w-]+)\/events$/, handler: callJobEvents, roles: ALL_ROLES },
+
+  // Staff management — admin only; password provisioning/reset included.
+  { method: 'GET', pattern: /^\/api\/staff$/, handler: listStaff, roles: ADMIN_ONLY },
+  { method: 'POST', pattern: /^\/api\/staff$/, handler: createStaff, roles: ADMIN_ONLY },
+  { method: 'PUT', pattern: /^\/api\/staff\/(?<id>[\w-]+)\/password$/, handler: resetStaffPassword, roles: ADMIN_ONLY },
 
   // Settings — admin only
   { method: 'GET', pattern: /^\/api\/settings$/, handler: getSettings, roles: ALL_ROLES },
@@ -129,17 +138,99 @@ async function login({ request, env, db }: RequestContext): Promise<Response> {
   }
 
   const staff = await db.getStaffByEmail(body.email);
+
+  // Rate limiting: clear expired lockouts, then reject locked accounts.
+  await db.clearExpiredLockouts();
+  if (staff) {
+    const throttle = await db.getThrottle(staff.id);
+    if (throttle?.locked_until && new Date(throttle.locked_until) > new Date()) {
+      return errorResponse('Too many failed attempts. Try again later.', 429);
+    }
+  }
+
   // Same generic error whether the email or password is wrong (no user enumeration).
   if (!staff?.password_hash || !(await verifyPassword(body.password, staff.password_hash))) {
+    if (staff) await db.recordLoginFailure(staff.id, LOGIN_MAX_FAILURES, LOGIN_LOCKOUT_MS);
     return errorResponse('Invalid email or password', 401);
   }
   if (staff.status !== 'active') {
     return errorResponse('This account is inactive. Ask an administrator to reactivate it.', 403);
   }
 
+  await db.resetThrottle(staff.id);
   const token = await issueToken(staff.id, env.AUTH_TOKEN_SECRET);
-  await db.audit('call_job', staff.id, 'auth.login', { id: staff.id, role: staff.role }, {});
+  await db.audit('auth', staff.id, 'auth.login', { id: staff.id, role: staff.role }, {});
   return json({ token, user: { id: staff.id, name: staff.name, role: staff.role } });
+}
+
+// ---- Staff provisioning (admin only) ----
+
+interface StaffPayload {
+  name?: unknown;
+  role?: unknown;
+  email?: unknown;
+  phone?: unknown;
+}
+
+interface PasswordPayload {
+  password?: unknown;
+}
+
+const VALID_ROLES: Role[] = ['Attendance Tracker', 'Call Centre Operator', 'Administrator'];
+
+/** Minimum length + at least one letter and one digit. */
+function isAcceptablePassword(v: unknown): v is string {
+  return typeof v === 'string' && v.length >= 10 && /[a-zA-Z]/.test(v) && /\d/.test(v);
+}
+
+async function listStaff({ db }: RequestContext): Promise<Response> {
+  // Password hashes never leave the server.
+  return json(await db.listStaff());
+}
+
+async function createStaff({ request, db, user }: RequestContext): Promise<Response> {
+  const body = await readJson<StaffPayload & { password?: unknown }>(request);
+  if (!body || !isNonEmptyString(body.name) || !isNonEmptyString(body.email)
+    || typeof body.role !== 'string' || !VALID_ROLES.includes(body.role as Role)) {
+    return errorResponse('name, email and a valid role are required', 400);
+  }
+  if (!isAcceptablePassword(body.password)) {
+    return errorResponse('Password must be at least 10 characters with letters and digits', 400);
+  }
+
+  const id = crypto.randomUUID();
+  const passwordHash = await hashPassword(body.password);
+  try {
+    await db.createStaffWithPassword(id, {
+      name: body.name.trim(),
+      role: body.role,
+      email: body.email.trim().toLowerCase(),
+      phone: isNonEmptyString(body.phone) ? body.phone.trim() : null,
+      password_hash: passwordHash,
+    });
+  } catch {
+    return errorResponse('Could not create staff member (email already exists, or invalid role)', 409);
+  }
+  await db.audit('staff', id, 'staff.create', { id: user!.id, role: user!.role }, { email: body.email.trim().toLowerCase(), role: body.role });
+  return json({ id }, 201);
+}
+
+async function resetStaffPassword({ request, db, user, params }: RequestContext): Promise<Response> {
+  const target = await db.getStaff(params.id);
+  if (!target) return errorResponse('Staff member not found', 404);
+
+  const body = await readJson<PasswordPayload>(request);
+  if (!isAcceptablePassword(body?.password)) {
+    return errorResponse('Password must be at least 10 characters with letters and digits', 400);
+  }
+
+  const passwordHash = await hashPassword(body.password);
+  await db.run('UPDATE staff SET password_hash = ? WHERE id = ?', passwordHash, params.id);
+  // Invalidate any active sessions by force-locking nothing but recording the reset;
+  // tokens remain valid until expiry — see report note on token revocation.
+  await db.resetThrottle(params.id);
+  await db.audit('staff', params.id, 'staff.password_reset', { id: user!.id, role: user!.role }, {});
+  return json({ ok: true });
 }
 
 // ---- Students ----
@@ -152,6 +243,10 @@ interface StudentPayload {
   parent_name?: unknown;
   parent_phone?: unknown;
   status?: unknown;
+}
+
+interface CreateStudentPayload extends StudentPayload {
+  password?: unknown;
 }
 
 async function listStudents({ db }: RequestContext): Promise<Response> {
@@ -181,7 +276,7 @@ async function createStudent({ request, db, user }: RequestContext): Promise<Res
   } catch {
     return errorResponse('Could not create student (duplicate roll number for this class/section, or invalid class/section)', 409);
   }
-  await db.audit('attendance_record', id, 'student.create', { id: user!.id, role: user!.role }, { roll_number: body.roll_number });
+  await db.audit('staff', id, 'student.create', { id: user!.id, role: user!.role }, { roll_number: body.roll_number });
   return json({ id }, 201);
 }
 
@@ -211,7 +306,7 @@ async function updateStudent({ request, db, user, params }: RequestContext): Pro
   } catch {
     return errorResponse('Could not update student (duplicate roll number for this class/section, or invalid class/section)', 409);
   }
-  await db.audit('attendance_record', params.id, 'student.update', { id: user!.id, role: user!.role }, { from: existing, to: next });
+  await db.audit('staff', params.id, 'student.update', { id: user!.id, role: user!.role }, { from: existing, to: next });
   return json({ ok: true });
 }
 
@@ -223,7 +318,7 @@ async function deleteStudent({ db, user, params }: RequestContext): Promise<Resp
   } catch {
     return errorResponse('Could not delete student (attendance history references this student)', 409);
   }
-  await db.audit('attendance_record', params.id, 'student.delete', { id: user!.id, role: user!.role }, { roll_number: existing.roll_number });
+  await db.audit('staff', params.id, 'student.delete', { id: user!.id, role: user!.role }, { roll_number: existing.roll_number });
   return json({ ok: true });
 }
 
@@ -257,14 +352,29 @@ async function setMarks({ request, db, user, params }: RequestContext): Promise<
     }
   }
 
-  for (const [studentId, mark] of entries) {
-    await db.run(
-      `INSERT INTO attendance_records (id, student_id, record_date, mark, marked_by)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (student_id, record_date)
-       DO UPDATE SET mark = excluded.mark, marked_by = excluded.marked_by, marked_at = datetime('now')`,
-      crypto.randomUUID(), studentId, params.date, mark as string, user!.id
+  // Transactional write: all marks are stored, or none are. A session submitted
+  // concurrently trips the DB lockout trigger, which surfaces as a 409 below.
+  try {
+    const statements = entries.map(([studentId, mark]) =>
+      db.prepare(
+        `INSERT INTO attendance_records (id, student_id, record_date, mark, marked_by)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (student_id, record_date)
+         DO UPDATE SET mark = excluded.mark, marked_by = excluded.marked_by, marked_at = datetime('now')`
+      ).bind(crypto.randomUUID(), studentId, params.date, mark as string, user!.id)
     );
+    await db.batch(statements);
+  } catch {
+    const stillUnlocked = await Promise.all(
+      entries.map(async ([studentId]) => {
+        const student = await db.getStudent(studentId);
+        return student ? !(await db.isSessionSubmitted(params.date, student.class_id, student.section_id)) : true;
+      })
+    );
+    if (stillUnlocked.some((unlocked) => !unlocked)) {
+      return errorResponse('Attendance is locked for this class and section', 409);
+    }
+    return errorResponse('Could not save attendance marks', 500);
   }
   await db.audit('attendance_record', params.date, 'attendance.set_marks', { id: user!.id, role: user!.role }, { count: entries.length });
   return json({ ok: true, count: entries.length });
@@ -480,6 +590,6 @@ async function updateSettings({ request, db, user }: RequestContext): Promise<Re
     next.attendance_deadline, next.deadline_grace_minutes,
     next.call_hours_start, next.call_hours_end, next.max_call_attempts
   );
-  await db.audit('call_job', 'app', 'settings.update', { id: user!.id, role: user!.role }, { from: current, to: next });
+  await db.audit('settings', 'app', 'settings.update', { id: user!.id, role: user!.role }, { from: current, to: next });
   return json(next);
 }

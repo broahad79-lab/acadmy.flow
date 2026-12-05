@@ -96,13 +96,19 @@ export interface CallJobRow {
 
 export interface AuditEventRow {
   id: string;
-  entity_type: 'verification' | 'call_job' | 'attendance_session' | 'attendance_record';
+  entity_type: 'verification' | 'call_job' | 'attendance_session' | 'attendance_record' | 'staff' | 'settings' | 'auth';
   entity_id: string;
   action: string;
   actor_id: string | null;
   actor_role: string | null;
   details: string;
   created_at: string;
+}
+
+export interface LoginThrottleRow {
+  staff_id: string;
+  failed_count: number;
+  locked_until: string | null;
 }
 
 export interface CallNoteRow {
@@ -183,6 +189,60 @@ export class Database {
 
   getStaffByEmail(email: string): Promise<StaffRow | null> {
     return this.first<StaffRow>('SELECT * FROM staff WHERE email = ?', email.trim().toLowerCase());
+  }
+
+  getStaff(id: string): Promise<StaffRow | null> {
+    return this.first<StaffRow>('SELECT id, name, role, email, phone, status, password_hash FROM staff WHERE id = ?', id);
+  }
+
+  listStaff(): Promise<Omit<StaffRow, 'password_hash'>[]> {
+    return this.query<Omit<StaffRow, 'password_hash'>>(
+      'SELECT id, name, role, email, phone, status FROM staff ORDER BY name'
+    ).then((r) => r.results);
+  }
+
+  /** Throws if the insert violates a constraint. */
+  async createStaffWithPassword(id: string, fields: {
+    name: string; role: string; email: string; phone: string | null; password_hash: string;
+  }): Promise<void> {
+    await this.run(
+      `INSERT INTO staff (id, name, role, email, phone, status, password_hash) VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+      id, fields.name, fields.role, fields.email, fields.phone, fields.password_hash
+    );
+  }
+
+  // ---- Login throttle ----
+
+  getThrottle(staffId: string): Promise<LoginThrottleRow | null> {
+    return this.first<LoginThrottleRow>('SELECT * FROM login_throttle WHERE staff_id = ?', staffId);
+  }
+
+  async recordLoginFailure(staffId: string, maxFailures: number, lockoutMs: number): Promise<void> {
+    const now = new Date();
+    const row = await this.getThrottle(staffId);
+    const failed = (row?.failed_count ?? 0) + 1;
+    const lockedUntil = failed >= maxFailures
+      ? new Date(now.getTime() + lockoutMs).toISOString()
+      : row?.locked_until ?? null;
+    if (row) {
+      await this.run(
+        "UPDATE login_throttle SET failed_count = ?, locked_until = ?, updated_at = datetime('now') WHERE staff_id = ?",
+        failed, lockedUntil, staffId
+      );
+    } else {
+      await this.run('INSERT INTO login_throttle (staff_id, failed_count, locked_until) VALUES (?, ?, ?)', staffId, failed, lockedUntil);
+    }
+  }
+
+  resetThrottle(staffId: string): Promise<D1Result> {
+    return this.run(
+      "UPDATE login_throttle SET failed_count = 0, locked_until = NULL, updated_at = datetime('now') WHERE staff_id = ?",
+      staffId
+    );
+  }
+
+  async clearExpiredLockouts(): Promise<void> {
+    await this.run("UPDATE login_throttle SET failed_count = 0, locked_until = NULL WHERE locked_until IS NOT NULL AND locked_until <= ?", new Date().toISOString());
   }
 
   getStudent(id: string): Promise<StudentRow | null> {
