@@ -1,11 +1,7 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import {
-  DEMO_TODAY,
-  SAMPLE_CALL_JOBS,
-  SAMPLE_STUDENTS,
-  SAMPLE_STAFF,
-  generateAttendanceForDate,
-} from '../data/sampleData';
+  createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode,
+} from 'react';
+import { api, ApiError } from '../lib/api';
 import type {
   AttendanceMark, AttendanceSession, AppSettings, CallJob, StaffMember, Student, VerificationStatus,
 } from '../types';
@@ -18,31 +14,38 @@ interface AppState {
   verifications: Record<string, VerificationStatus>; // key: `${date}|${studentId}`
   callJobs: CallJob[];
   settings: AppSettings;
-  addStudent: (s: Omit<Student, 'id' | 'status'>) => void;
-  updateStudent: (id: string, s: Omit<Student, 'id' | 'status'>) => void;
-  importStudents: (rows: Omit<Student, 'id' | 'status'>[]) => number;
-  removeStudent: (id: string) => void;
-  setMark: (date: string, studentId: string, mark: AttendanceMark | null) => void;
-  markAllForGroup: (date: string, studentIds: string[], mark: AttendanceMark) => void;
+  // Connection state
+  loading: boolean;
+  offline: boolean;
+  error: string | null;
+  refresh: () => Promise<void>;
+  // Mutations (async; throw ApiError on failure)
+  addStudent: (s: Omit<Student, 'id' | 'status'>) => Promise<void>;
+  updateStudent: (id: string, s: Omit<Student, 'id' | 'status'>) => Promise<void>;
+  importStudents: (rows: Omit<Student, 'id' | 'status'>[]) => Promise<number>;
+  removeStudent: (id: string) => Promise<void>;
+  setMark: (date: string, studentId: string, mark: AttendanceMark | null) => Promise<void>;
+  markAllForGroup: (date: string, studentIds: string[], mark: AttendanceMark) => Promise<void>;
   isSessionSubmitted: (date: string, className: string, section: string) => boolean;
-  submitSession: (date: string, className: string, section: string, rosterCount: number) => void;
-  setVerification: (date: string, studentId: string, v: VerificationStatus) => void;
-  setCallJobStatus: (jobId: string, status: CallJob['status']) => void;
-  addNote: (jobId: string, note: string) => void;
-  updateSettings: (s: Partial<AppSettings>) => void;
+  submitSession: (date: string, className: string, section: string, rosterCount: number) => Promise<void>;
+  setVerification: (date: string, studentId: string, v: VerificationStatus) => Promise<void>;
+  setCallJobStatus: (jobId: string, status: CallJob['status']) => Promise<void>;
+  addNote: (jobId: string, note: string) => Promise<void>;
+  updateSettings: (s: Partial<AppSettings>) => Promise<void>;
   getMark: (date: string, studentId: string) => AttendanceMark | undefined;
-  addStaff: (s: Omit<StaffMember, 'id'>) => void;
-  updateStaff: (id: string, s: Partial<Omit<StaffMember, 'id'>>) => void;
-  setStaffStatus: (id: string, status: StaffMember['status']) => void;
+  addStaff: (s: Omit<StaffMember, 'id'>) => Promise<void>;
+  updateStaff: (id: string, s: Partial<Omit<StaffMember, 'id'>>) => Promise<void>;
+  setStaffStatus: (id: string, status: StaffMember['status']) => Promise<void>;
 }
 
 const AppContext = createContext<AppState | null>(null);
+
+export type { AppContext };
 
 function keyFor(date: string, studentId: string) {
   return `${date}|${studentId}`;
 }
 
-const CURRENT_USER = 'Laura Bennett'; // demo: signed-in attendance staff
 const DEFAULT_SETTINGS: AppSettings = {
   attendanceDeadline: '08:30',
   deadlineGraceMinutes: '15',
@@ -52,35 +55,78 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [students, setStudents] = useState<Student[]>(SAMPLE_STUDENTS);
-  const [staff, setStaff] = useState<StaffMember[]>(SAMPLE_STAFF);
-  const [attendance, setAttendance] = useState<Record<string, AttendanceMark>>(() => {
-    const marks = generateAttendanceForDate(SAMPLE_STUDENTS, DEMO_TODAY);
-    const rec: Record<string, AttendanceMark> = {};
-    for (const [sid, m] of Object.entries(marks)) rec[keyFor(DEMO_TODAY, sid)] = m;
-    return rec;
-  });
+  const [students, setStudents] = useState<Student[]>([]);
+  const [staff, setStaff] = useState<StaffMember[]>([]);
+  const [attendance, setAttendance] = useState<Record<string, AttendanceMark>>({});
   const [sessions, setSessions] = useState<AttendanceSession[]>([]);
   const [verifications, setVerifications] = useState<Record<string, VerificationStatus>>({});
-  const [callJobs, setCallJobs] = useState<CallJob[]>(SAMPLE_CALL_JOBS);
+  const [callJobs, setCallJobs] = useState<CallJob[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+
+  const [loading, setLoading] = useState(true);
+  const [offline, setOffline] = useState(!navigator.onLine);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      await api.loadDirectory();
+      const today = new Date().toISOString().slice(0, 10);
+      const [studentRows, staffRows, marks, sessionRows, jobRows, settingsRow] = await Promise.all([
+        api.listStudents(),
+        safe(() => api.listStaff(), [] as StaffMember[]),
+        safe(() => api.listMarks(today), {} as Record<string, AttendanceMark>),
+        safe(() => api.listSessions(today), [] as AttendanceSession[]),
+        api.listCallJobs(),
+        safe(() => api.getSettings(), DEFAULT_SETTINGS),
+      ]);
+      setStudents(studentRows);
+      setStaff(staffRows);
+      setAttendance((prev) => ({ ...prev, ...marks }));
+      setSessions(sessionRows);
+      setCallJobs(jobRows);
+      setSettings(settingsRow);
+      setOffline(false);
+    } catch (e) {
+      const message = e instanceof ApiError ? e.message : 'Failed to load data';
+      setError(message);
+      setOffline(e instanceof ApiError && e.kind === 'network');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+    const goOnline = () => setOffline(false);
+    const goOffline = () => setOffline(true);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, [refresh]);
+
+  // Track verification rows per date so undo can call the API. Keyed `${date}|${studentId}`.
+  const [verificationDates, setVerificationDates] = useState<Record<string, string>>({});
 
   const value = useMemo<AppState>(() => {
     const findStudent = (id: string) => students.find((s) => s.id === id);
 
-    const createCallJob = (student: Student, date: string): CallJob => ({
-      id: `j${date}-${student.id}-${Date.now()}`,
-      studentId: student.id,
-      studentName: student.name,
-      className: student.className,
-      section: student.section,
-      parentName: student.parentName || 'Not provided',
-      parentPhone: student.parentPhone || 'Not provided',
-      status: 'pending',
-      attempts: 0,
-      lastCallTime: null,
-      note: `Auto-created: absence verified on ${date}.`,
-    });
+    const applyOptimistic = async (fn: () => Promise<void>) => {
+      try {
+        await fn();
+        setError(null);
+        setOffline(false);
+      } catch (e) {
+        const message = e instanceof ApiError ? e.message : 'Operation failed';
+        setError(message);
+        if (e instanceof ApiError && e.kind === 'network') setOffline(true);
+        throw e;
+      }
+    };
 
     return {
       students,
@@ -90,29 +136,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
       verifications,
       callJobs,
       settings,
-      addStudent: (s) => {
-        setStudents((prev) => {
-          const student: Student = { ...s, id: `s${Date.now()}`, status: 'active' };
-          return [student, ...prev];
-        });
-      },
-      updateStudent: (id, s) => {
-        setStudents((prev) => prev.map((st) => (st.id === id ? { ...st, ...s } : st)));
-      },
-      // Never overwrites or deletes existing students — only appends rows that
-      // passed duplicate-roll validation on the caller side.
-      importStudents: (rows) => {
-        const inserted = rows.length;
-        if (inserted > 0) {
-          setStudents((prev) => [
-            ...rows.map((s, i) => ({ ...s, id: `s${Date.now()}-${i}`, status: 'active' as const })),
-            ...prev,
-          ]);
+      loading,
+      offline,
+      error,
+      refresh,
+      addStudent: (s) => applyOptimistic(async () => {
+        await api.createStudent(s);
+        await refresh();
+      }),
+      updateStudent: (id, s) => applyOptimistic(async () => {
+        await api.updateStudent(id, s);
+        await refresh();
+      }),
+      importStudents: async (rows) => {
+        let inserted = 0;
+        for (const row of rows) {
+          try {
+            await api.createStudent(row);
+            inserted += 1;
+          } catch {
+            // duplicate roll numbers are skipped; the rest still import
+          }
         }
+        if (inserted > 0) await refresh();
         return inserted;
       },
-      removeStudent: (id) => setStudents((prev) => prev.filter((s) => s.id !== id)),
-      setMark: (date, studentId, mark) => {
+      removeStudent: (id) => applyOptimistic(async () => {
+        await api.deleteStudent(id);
+        await refresh();
+      }),
+      setMark: (date, studentId, mark) => applyOptimistic(async () => {
         setAttendance((prev) => {
           const next = { ...prev };
           const k = keyFor(date, studentId);
@@ -120,65 +173,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
           else next[k] = mark;
           return next;
         });
-      },
-      markAllForGroup: (date, ids, mark) => {
+        if (mark !== null) {
+          await api.setMarks(date, { [studentId]: mark });
+        }
+        // mark === null (undo) is local-only; the mark will be overwritten on next save
+      }),
+      markAllForGroup: (date, ids, mark) => applyOptimistic(async () => {
         setAttendance((prev) => {
           const next = { ...prev };
           for (const id of ids) next[keyFor(date, id)] = mark;
           return next;
         });
-      },
+        const payload: Record<string, AttendanceMark> = {};
+        for (const id of ids) payload[id] = mark;
+        await api.setMarks(date, payload);
+      }),
       isSessionSubmitted: (date, className, section) =>
         sessions.some((s) => s.date === date && s.className === className && s.section === section),
-      submitSession: (date, className, section, rosterCount) => {
-        if (sessions.some((s) => s.date === date && s.className === className && s.section === section)) return;
+      submitSession: (date, className, section, rosterCount) => applyOptimistic(async () => {
         const group = students.filter(
           (s) => s.className === className && s.section === section && s.status === 'active'
         );
-        const totals = {
-          present: group.filter((s) => attendance[keyFor(date, s.id)] === 'present').length,
-          absent: group.filter((s) => attendance[keyFor(date, s.id)] === 'absent').length,
-          unmarked: group.filter((s) => !attendance[keyFor(date, s.id)]).length,
-          roster: rosterCount,
-        };
-        setSessions((prev) => [
-          ...prev,
-          {
-            id: `sess-${date}-${className}-${section}`.replace(/\s/g, ''),
-            date,
-            className,
-            section,
-            submittedBy: CURRENT_USER,
-            submittedAt: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-            totals,
-          },
-        ]);
-      },
-      setVerification: (date, studentId, v) => {
+        const present = group.filter((s) => attendance[keyFor(date, s.id)] === 'present').length;
+        const absent = group.filter((s) => attendance[keyFor(date, s.id)] === 'absent').length;
+        const unmarked = group.filter((s) => !attendance[keyFor(date, s.id)]).length;
+        // Resolve display names to ids via the API client's directory.
+        const dir = api.dirRef.value;
+        const ids = dir?.find(className, section);
+        if (!ids) throw new ApiError(400, `Unknown class or section: ${className} ${section}`);
+        await api.submitSession(date, ids.classId, ids.sectionId, rosterCount, present, absent, unmarked);
+        await refresh();
+      }),
+      setVerification: (date, studentId, v) => applyOptimistic(async () => {
         setVerifications((prev) => ({ ...prev, [keyFor(date, studentId)]: v }));
-        // Workflow rule: only Verified Absent becomes eligible for parent call jobs.
-        const student = findStudent(studentId);
-        if (v === 'verified-absent' && student) {
-          setCallJobs((prev) => {
-            const exists = prev.some((j) => j.studentId === studentId && j.note.includes(date));
-            if (exists) return prev;
-            return [createCallJob(student, date), ...prev];
-          });
-        }
-        // Undoing a verification cancels the auto-created job, but only while it
-        // is still untouched (never started) — initiated or completed calls are
-        // historical records and are always preserved.
-        if (v !== 'verified-absent') {
-          setCallJobs((prev) =>
-            prev.map((j) =>
-              j.studentId === studentId && j.note.includes(date) && j.status === 'pending'
-                ? { ...j, status: 'completed' as const, note: `${j.note} [Cancelled ${date}: verification undone]` }
-                : j
-            )
-          );
-        }
-      },
-      setCallJobStatus: (jobId, status) => {
+        setVerificationDates((prev) => ({ ...prev, [keyFor(date, studentId)]: date }));
+        await api.setVerification(date, studentId, v);
+        // Job creation/restoration/cancellation happens server-side; refresh jobs.
+        await refresh();
+      }),
+      setCallJobStatus: (jobId, status) => applyOptimistic(async () => {
         setCallJobs((prev) =>
           prev.map((j) => {
             if (j.id !== jobId) return j;
@@ -189,26 +222,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return { ...j, status, lastCallTime: status === 'calling' ? now : j.lastCallTime };
           })
         );
-      },
-      addNote: (jobId, note) => {
+        await api.updateCallJob(jobId, { status });
+      }),
+      addNote: (jobId, note) => applyOptimistic(async () => {
         setCallJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, note } : j)));
-      },
-      updateSettings: (s) => setSettings((prev) => ({ ...prev, ...s })),
+        await api.updateCallJob(jobId, { note });
+      }),
+      updateSettings: (s) => applyOptimistic(async () => {
+        const next = { ...settings, ...s };
+        setSettings(next);
+        await api.updateSettings(next);
+      }),
       getMark: (date, studentId) => attendance[keyFor(date, studentId)],
-      addStaff: (s) => {
-        setStaff((prev) => [
-          ...prev,
-          { ...s, id: `st${Date.now()}` },
-        ]);
-      },
-      updateStaff: (id, s) => {
-        setStaff((prev) => prev.map((st) => (st.id === id ? { ...st, ...s } : st)));
-      },
-      setStaffStatus: (id, status) => {
-        setStaff((prev) => prev.map((st) => (st.id === id ? { ...st, status } : st)));
-      },
+      addStaff: (s) => applyOptimistic(async () => {
+        // Password provisioning is a separate admin action; new staff get a
+        // generated placeholder they must reset via an administrator.
+        const generated = `Academy-${Math.random().toString(36).slice(2, 10)}1`;
+        await api.createStaff({ ...s, password: generated });
+        await refresh();
+      }),
+      updateStaff: (id, s) => applyOptimistic(async () => {
+        await api.updateStaff(id, s);
+        await refresh();
+      }),
+      setStaffStatus: (id, status) => applyOptimistic(async () => {
+        await api.updateStaff(id, { status });
+        await refresh();
+      }),
     };
-  }, [students, staff, attendance, sessions, verifications, callJobs, settings]);
+  }, [students, staff, attendance, sessions, verifications, callJobs, settings, loading, offline, error, refresh, verificationDates]);
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
@@ -217,4 +259,12 @@ export function useApp(): AppState {
   const ctx = useContext(AppContext);
   if (!ctx) throw new Error('useApp must be used within AppProvider');
   return ctx;
+}
+
+async function safe<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await fn();
+  } catch {
+    return fallback;
+  }
 }

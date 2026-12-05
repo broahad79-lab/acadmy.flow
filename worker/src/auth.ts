@@ -48,10 +48,11 @@ const TOKEN_TTL_MS = 12 * 60 * 60 * 1000; // 12h
 
 /**
  * Issue a signed token for a user id: base64(payload).base64(hmac).
- * Signed with AUTH_TOKEN_SECRET; expiry is enforced on verification.
+ * Payload embeds the staff member's token_version; bumping it invalidates
+ * all previously issued tokens. Signed with AUTH_TOKEN_SECRET.
  */
-export async function issueToken(userId: string, secret: string): Promise<string> {
-  const payload = btoa(JSON.stringify({ userId, exp: Date.now() + TOKEN_TTL_MS }));
+export async function issueToken(userId: string, tokenVersion: number, secret: string): Promise<string> {
+  const payload = btoa(JSON.stringify({ userId, tv: tokenVersion, exp: Date.now() + TOKEN_TTL_MS }));
   const sig = await hmac(payload, secret);
   return `${payload}.${sig}`;
 }
@@ -105,21 +106,22 @@ export async function authenticate(
   const expectedSig = await hmac(payloadB64, env.AUTH_TOKEN_SECRET);
   if (!timingSafeEqual(sigB64, expectedSig)) return null;
 
-  let payload: { userId: string; exp: number };
+  let payload: { userId: string; tv: number; exp: number };
   try {
     payload = JSON.parse(atob(payloadB64));
   } catch {
     return null;
   }
-  if (typeof payload.userId !== 'string' || typeof payload.exp !== 'number') return null;
+  if (typeof payload.userId !== 'string' || typeof payload.tv !== 'number' || typeof payload.exp !== 'number') return null;
   if (Date.now() >= payload.exp) return null;
 
-  // Payload only carries the id; role is re-read from the DB on each request
-  // so deactivated staff lose access immediately.
+  // Payload carries the id + token version; role and version are re-read from
+  // the DB on each request, so deactivation or a password reset takes effect immediately.
   const row = await env.DB.prepare(
-    'SELECT id, name, role, status FROM staff WHERE id = ?'
-  ).bind(payload.userId).first<{ id: string; name: string; role: AuthUser['role']; status: string }>();
+    'SELECT id, name, role, status, token_version FROM staff WHERE id = ?'
+  ).bind(payload.userId).first<{ id: string; name: string; role: AuthUser['role']; status: string; token_version: number }>();
   if (!row || row.status !== 'active') return null;
+  if (row.token_version !== payload.tv) return null;
 
   return { id: row.id, name: row.name, role: row.role };
 }

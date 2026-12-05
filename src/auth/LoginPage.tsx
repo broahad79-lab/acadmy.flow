@@ -13,7 +13,7 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
 
-  const submit = (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     const fe: { email?: string; password?: string } = {};
@@ -21,7 +21,7 @@ export function LoginPage() {
     if (!password) fe.password = 'Password is required.';
     setFieldErrors(fe);
     if (Object.keys(fe).length > 0) return;
-    const result = login(email, password);
+    const result = await login(email, password);
     if (!result.ok) setError(result.error ?? 'Login failed.');
   };
 
@@ -66,7 +66,7 @@ export function LoginPage() {
           </div>
 
           <h2 className="text-2xl font-bold tracking-tight text-slate-900">Sign in</h2>
-          <p className="mt-1 text-sm text-slate-500">Use one of the demo accounts below.</p>
+          <p className="mt-1 text-sm text-slate-500">Use your AcademyFlow staff account.</p>
 
           {error && (
             <div className="mt-5 flex items-start gap-2 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700">

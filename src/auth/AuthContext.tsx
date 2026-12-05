@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { useApp } from '../store/AppContext';
+import {
+  createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode,
+} from 'react';
+import { api, ApiError } from '../lib/api';
 import type { StaffMember } from '../types';
-import { DEMO_PASSWORD } from './permissions';
 
 export interface LoginResult {
   ok: boolean;
@@ -10,70 +11,78 @@ export interface LoginResult {
 
 interface AuthState {
   user: StaffMember | null;
-  login: (email: string, password: string) => LoginResult;
+  login: (email: string, password: string) => Promise<LoginResult>;
   logout: () => void;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
-const SESSION_KEY = 'academyflow.demo.session';
+const SESSION_KEY = 'academyflow.session.user';
+
+function readStoredUser(): StaffMember | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_KEY);
+    return raw ? (JSON.parse(raw) as StaffMember) : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeUser(user: StaffMember | null): void {
+  try {
+    if (user) sessionStorage.setItem(SESSION_KEY, JSON.stringify(user));
+    else sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // sessionStorage unavailable — session simply won't persist
+  }
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const { staff } = useApp();
-  const [userId, setUserId] = useState<string | null>(() => {
-    try {
-      return sessionStorage.getItem(SESSION_KEY);
-    } catch {
-      return null;
-    }
-  });
+  const [user, setUser] = useState<StaffMember | null>(readStoredUser);
 
-  // A session is only valid while the account still exists and is active.
-  const user = useMemo(() => {
-    const found = staff.find((s) => s.id === userId);
-    return found && found.status === 'active' ? found : null;
-  }, [staff, userId]);
-
+  // If the stored token no longer verifies (expired, password reset, deactivation),
+  // the next API call fails with 401 — clear the session then.
   useEffect(() => {
-    if (userId && !user) {
-      setUserId(null);
+    if (!user) return;
+    // Verify the token once on mount by fetching the current user's staff list
+    // (admin) or any authenticated endpoint. A 401 means the token is dead.
+    void (async () => {
       try {
-        sessionStorage.removeItem(SESSION_KEY);
-      } catch {
-        // sessionStorage unavailable — session simply won't persist
+        await api.listStudents();
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) {
+          setUser(null);
+          storeUser(null);
+          api.setToken(null);
+        }
       }
-    }
-  }, [userId, user]);
+    })();
+  }, [user]);
+
+  const logout = useCallback(() => {
+    setUser(null);
+    storeUser(null);
+    api.setToken(null);
+  }, []);
 
   const value = useMemo<AuthState>(
     () => ({
       user,
-      login: (email, password) => {
-        const account = staff.find(
-          (s) => s.email.toLowerCase() === email.trim().toLowerCase()
-        );
-        if (!account) return { ok: false, error: 'No demo account found with that email.' };
-        if (password !== DEMO_PASSWORD)
-          return { ok: false, error: `Incorrect password. This demo uses the shared password "${DEMO_PASSWORD}".` };
-        if (account.status !== 'active')
-          return { ok: false, error: 'This account is inactive. Ask an administrator to reactivate it.' };
-        setUserId(account.id);
+      login: async (email, password) => {
         try {
-          sessionStorage.setItem(SESSION_KEY, account.id);
-        } catch {
-          // sessionStorage unavailable — session simply won't persist
-        }
-        return { ok: true };
-      },
-      logout: () => {
-        setUserId(null);
-        try {
-          sessionStorage.removeItem(SESSION_KEY);
-        } catch {
-          // sessionStorage unavailable — session simply won't persist
+          const { user: member } = await api.login(email, password);
+          setUser(member);
+          storeUser(member);
+          return { ok: true };
+        } catch (e) {
+          const message = e instanceof ApiError
+            ? (e.kind === 'network' ? e.message : e.message)
+            : 'Login failed';
+          return { ok: false, error: message };
         }
       },
+      logout,
     }),
-    [user, staff]
+    [user, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

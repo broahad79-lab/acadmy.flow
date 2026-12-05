@@ -33,6 +33,7 @@ export interface StaffRow {
   phone: string | null;
   status: 'active' | 'on-leave';
   password_hash: string | null;
+  token_version: number;
 }
 
 export interface StudentRow {

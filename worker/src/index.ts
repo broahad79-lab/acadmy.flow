@@ -158,7 +158,7 @@ async function login({ request, env, db }: RequestContext): Promise<Response> {
   }
 
   await db.resetThrottle(staff.id);
-  const token = await issueToken(staff.id, env.AUTH_TOKEN_SECRET);
+  const token = await issueToken(staff.id, staff.token_version, env.AUTH_TOKEN_SECRET);
   await db.audit('auth', staff.id, 'auth.login', { id: staff.id, role: staff.role }, {});
   return json({ token, user: { id: staff.id, name: staff.name, role: staff.role } });
 }
@@ -225,7 +225,11 @@ async function resetStaffPassword({ request, db, user, params }: RequestContext)
   }
 
   const passwordHash = await hashPassword(body.password);
-  await db.run('UPDATE staff SET password_hash = ? WHERE id = ?', passwordHash, params.id);
+  // Bump token_version so every token issued before the reset stops verifying.
+  await db.run(
+    'UPDATE staff SET password_hash = ?, token_version = token_version + 1 WHERE id = ?',
+    passwordHash, params.id
+  );
   // Invalidate any active sessions by force-locking nothing but recording the reset;
   // tokens remain valid until expiry — see report note on token revocation.
   await db.resetThrottle(params.id);
