@@ -11,10 +11,6 @@ export type PageId =
   | 'staff'
   | 'settings';
 
-// Shared demo password for every seeded staff account. This is a frontend
-// prototype — it is NOT production authentication and must not be reused.
-export const DEMO_PASSWORD = 'demo1234';
-
 // Centralized page-level permissions: the single source of truth for which
 // roles may open which page. The sidebar and the page guard both read this.
 export const PAGE_ROUTES: Record<PageId, StaffRole[]> = {

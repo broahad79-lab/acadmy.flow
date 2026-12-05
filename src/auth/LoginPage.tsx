@@ -1,11 +1,8 @@
 import { useState } from 'react';
-import { Eye, EyeOff, GraduationCap, Info, ShieldAlert } from 'lucide-react';
-import { useApp } from '../store/AppContext';
-import { DEMO_PASSWORD } from './permissions';
+import { Eye, EyeOff, GraduationCap, ShieldAlert } from 'lucide-react';
 import { useAuth } from './AuthContext';
 
 export function LoginPage() {
-  const { staff } = useApp();
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -24,8 +21,6 @@ export function LoginPage() {
     const result = await login(email, password);
     if (!result.ok) setError(result.error ?? 'Login failed.');
   };
-
-  const activeAccounts = staff.filter((s) => s.status === 'active');
 
   return (
     <div className="flex min-h-screen bg-slate-100">
@@ -49,7 +44,7 @@ export function LoginPage() {
             with every step checked by the right role.
           </p>
         </div>
-        <p className="text-xs text-slate-500">Demo prototype — sample data only.</p>
+        <p className="text-xs text-slate-500">AcademyFlow — Attendance Management.</p>
       </div>
 
       {/* Form panel */}
@@ -119,29 +114,11 @@ export function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-6 rounded-xl border border-blue-200 bg-blue-50 p-4">
-            <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-blue-800">
-              <Info className="h-3.5 w-3.5" /> Demo credentials
+          <div className="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <p className="text-xs text-slate-600">
+              Sign in with the email and password issued by your academy administrator.
+              Contact them if you've forgotten your credentials.
             </p>
-            <p className="mt-1 text-xs text-blue-800">
-              Shared demo password: <span className="font-mono font-bold">{DEMO_PASSWORD}</span>
-            </p>
-            <ul className="mt-3 space-y-1.5">
-              {activeAccounts.map((s) => (
-                <li key={s.id} className="flex items-center justify-between gap-3 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setEmail(s.email)}
-                    className="truncate font-mono text-blue-700 underline decoration-dotted hover:text-blue-900"
-                  >
-                    {s.email}
-                  </button>
-                  <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 ring-1 ring-inset ring-slate-300">
-                    {s.role}
-                  </span>
-                </li>
-              ))}
-            </ul>
           </div>
         </div>
       </div>

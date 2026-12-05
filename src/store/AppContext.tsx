@@ -3,17 +3,20 @@ import {
 } from 'react';
 import { api, ApiError } from '../lib/api';
 import type {
-  AttendanceMark, AttendanceSession, AppSettings, CallJob, StaffMember, Student, VerificationStatus,
+  AttendanceMark, AttendanceSession, AppSettings, CallJob, ClassInfo, StaffMember, Student, VerificationStatus,
 } from '../types';
 
 interface AppState {
   students: Student[];
   staff: StaffMember[];
+  classes: ClassInfo[];
   attendance: Record<string, AttendanceMark>; // key: `${date}|${studentId}`
   sessions: AttendanceSession[];
   verifications: Record<string, VerificationStatus>; // key: `${date}|${studentId}`
   callJobs: CallJob[];
   settings: AppSettings;
+  // Expose today's local date for pages that keyed attendance by DEMO_TODAY.
+  today: string;
   // Connection state
   loading: boolean;
   offline: boolean;
@@ -62,6 +65,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [verifications, setVerifications] = useState<Record<string, VerificationStatus>>({});
   const [callJobs, setCallJobs] = useState<CallJob[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [classes, setClasses] = useState<ClassInfo[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(!navigator.onLine);
@@ -72,7 +76,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setError(null);
     try {
       await api.loadDirectory();
-      const today = new Date().toISOString().slice(0, 10);
+      const today = localDateKey();
       const [studentRows, staffRows, marks, sessionRows, jobRows, settingsRow] = await Promise.all([
         api.listStudents(),
         safe(() => api.listStaff(), [] as StaffMember[]),
@@ -87,6 +91,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSessions(sessionRows);
       setCallJobs(jobRows);
       setSettings(settingsRow);
+      const dir = api.dirRef.value;
+      const classList: ClassInfo[] = [];
+      for (const entry of dir?.classes ?? []) {
+        let info = classList.find((c) => c.name === entry.name);
+        if (!info) {
+          info = { id: entry.id, name: entry.name, sections: [], classTeacher: entry.classTeacher, room: entry.room, studentCount: 0 };
+          classList.push(info);
+        }
+        info.sections.push(entry.section);
+        info.studentCount += studentRows.filter((s) => s.className === entry.name && s.section === entry.section && s.status === 'active').length;
+      }
+      setClasses(classList);
       setOffline(false);
     } catch (e) {
       const message = e instanceof ApiError ? e.message : 'Failed to load data';
@@ -131,11 +147,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return {
       students,
       staff,
+      classes,
       attendance,
       sessions,
       verifications,
       callJobs,
       settings,
+      today: localDateKey(),
       loading,
       offline,
       error,
@@ -250,7 +268,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         await refresh();
       }),
     };
-  }, [students, staff, attendance, sessions, verifications, callJobs, settings, loading, offline, error, refresh, verificationDates]);
+  }, [students, staff, classes, attendance, sessions, verifications, callJobs, settings, loading, offline, error, refresh]);
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
@@ -267,4 +285,9 @@ async function safe<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
   } catch {
     return fallback;
   }
+}
+
+/** Local calendar date (not UTC) so the key never shifts a day across timezones. */
+function localDateKey(d: Date = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }

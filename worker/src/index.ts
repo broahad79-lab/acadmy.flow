@@ -44,6 +44,8 @@ const routes: RouteDef[] = [
   { method: 'POST', pattern: /^\/api\/auth\/login$/, handler: login },
 
   // Students — read for all staff, writes for trackers/admins
+  { method: 'GET', pattern: /^\/api\/classes$/, handler: listClasses, roles: ALL_ROLES },
+  { method: 'GET', pattern: /^\/api\/class-sections$/, handler: listClassSections, roles: ALL_ROLES },
   { method: 'GET', pattern: /^\/api\/students$/, handler: listStudents, roles: ALL_ROLES },
   { method: 'POST', pattern: /^\/api\/students$/, handler: createStudent, roles: TRACKER_ONLY },
   { method: 'PATCH', pattern: /^\/api\/students\/(?<id>[\w-]+)$/, handler: updateStudent, roles: TRACKER_ONLY },
@@ -66,6 +68,7 @@ const routes: RouteDef[] = [
   // Staff management — admin only; password provisioning/reset included.
   { method: 'GET', pattern: /^\/api\/staff$/, handler: listStaff, roles: ADMIN_ONLY },
   { method: 'POST', pattern: /^\/api\/staff$/, handler: createStaff, roles: ADMIN_ONLY },
+  { method: 'PATCH', pattern: /^\/api\/staff\/(?<id>[\w-]+)$/, handler: updateStaff, roles: ADMIN_ONLY },
   { method: 'PUT', pattern: /^\/api\/staff\/(?<id>[\w-]+)\/password$/, handler: resetStaffPassword, roles: ADMIN_ONLY },
 
   // Settings — admin only
@@ -215,6 +218,40 @@ async function createStaff({ request, db, user }: RequestContext): Promise<Respo
   return json({ id }, 201);
 }
 
+interface StaffPatch {
+  name?: unknown;
+  role?: unknown;
+  email?: unknown;
+  phone?: unknown;
+  status?: unknown;
+}
+
+async function updateStaff({ request, db, user, params }: RequestContext): Promise<Response> {
+  const target = await db.getStaff(params.id);
+  if (!target) return errorResponse('Staff member not found', 404);
+
+  const body = await readJson<StaffPatch>(request);
+  if (!body) return errorResponse('Invalid request body', 400);
+
+  const next = {
+    name: isNonEmptyString(body.name) ? body.name.trim() : target.name,
+    role: typeof body.role === 'string' && VALID_ROLES.includes(body.role as Role) ? body.role : target.role,
+    email: isNonEmptyString(body.email) ? body.email.trim().toLowerCase() : target.email,
+    phone: isNonEmptyString(body.phone) ? body.phone.trim() : target.phone,
+    status: body.status === 'on-leave' ? 'on-leave' : body.status === 'active' ? 'active' : target.status,
+  };
+  try {
+    await db.run(
+      'UPDATE staff SET name = ?, role = ?, email = ?, phone = ?, status = ? WHERE id = ?',
+      next.name, next.role, next.email, next.phone, next.status, params.id
+    );
+  } catch {
+    return errorResponse('Could not update staff member (email already exists, or invalid role)', 409);
+  }
+  await db.audit('staff', params.id, 'staff.update', { id: user!.id, role: user!.role }, { from: target.name, to: next.name });
+  return json({ ok: true });
+}
+
 async function resetStaffPassword({ request, db, user, params }: RequestContext): Promise<Response> {
   const target = await db.getStaff(params.id);
   if (!target) return errorResponse('Staff member not found', 404);
@@ -251,6 +288,16 @@ interface StudentPayload {
 
 interface CreateStudentPayload extends StudentPayload {
   password?: unknown;
+}
+
+async function listClasses({ db }: RequestContext): Promise<Response> {
+  const rows = await db.query('SELECT * FROM classes ORDER BY name');
+  return json(rows.results);
+}
+
+async function listClassSections({ db }: RequestContext): Promise<Response> {
+  const rows = await db.query('SELECT * FROM class_sections ORDER BY class_id, section');
+  return json(rows.results);
 }
 
 async function listStudents({ db }: RequestContext): Promise<Response> {
